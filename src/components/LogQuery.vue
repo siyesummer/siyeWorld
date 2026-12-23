@@ -3,7 +3,7 @@
     <section class="hero-card">
       <div>
         <p class="hero-card__eyebrow">Log Center</p>
-        <h1>music-api / socket / easy-chat-history 查询</h1>
+        <h1>服务日志与聊天历史</h1>
       </div>
       <div class="hero-card__meta">
         <span>共 {{ summary.total }} 条</span>
@@ -12,13 +12,39 @@
     </section>
 
     <section class="query-card">
+      <div class="access-bar">
+        <div>
+          <strong>{{ unlocked ? '管理员视图' : '访客视图' }}</strong>
+          <p>{{ unlocked ? '可查看和筛选完整来源 IP，离开页面后自动退出。' : '已隐藏 IP，其他业务参数可直接查询。' }}</p>
+        </div>
+        <button v-if="unlocked" class="ghost-btn" @click="exitAdmin">退出管理</button>
+        <button v-else class="ghost-btn" :aria-expanded="showLogin" @click="toggleLogin">
+          {{ showLogin ? '取消验证' : '查看来源 IP' }}
+        </button>
+      </div>
+      <div v-if="showLogin" class="access-entry">
+        <label class="field">
+          <span>管理员令牌</span>
+          <input
+            v-model.trim="draftToken"
+            type="password"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="请输入管理员令牌"
+            :disabled="loading"
+            @keyup.enter="unlock"
+          />
+        </label>
+        <button class="primary-btn" :disabled="loading || !draftToken" @click="unlock">验证并查询</button>
+      </div>
+      <p v-if="authError" class="feedback feedback--error" role="alert">{{ authError }}</p>
       <div class="query-grid">
         <label class="field">
           <span>关键字</span>
           <input
             v-model.trim="form.keyword"
             type="text"
-            placeholder="支持按异常关键字、用户 ID、昵称、消息内容筛选"
+            :placeholder="unlocked ? '按来源 IP、接口或搜索词筛选' : '按接口、搜索词或用户 ID 筛选'"
             @keyup.enter="submitQuery"
           />
         </label>
@@ -71,7 +97,7 @@
       <div class="result-card__header">
         <div>
           <h2>日志明细</h2>
-          <p>使用共享 STable 查看日志和 easy-chat 历史消息，并在底部进行服务端分页浏览。</p>
+          <p>来源站点和客户端由请求头推断。旧连接标记为 legacy，来源未经验证。</p>
         </div>
         <button
           v-if="records.length"
@@ -159,6 +185,12 @@ export default {
   },
   data() {
     return {
+      token: '',
+      draftToken: '',
+      showLogin: false,
+      authError: '',
+      unlocked: false,
+      requestId: 0,
       loading: false,
       errorMessage: '',
       form: createInitialForm(),
@@ -182,7 +214,44 @@ export default {
       return Math.max(1, Math.ceil(this.summary.total / this.pagination.pageSize));
     },
   },
+  mounted() {
+    window.addEventListener('pagehide', this.lock);
+    this.loadLogs();
+  },
+  beforeDestroy() {
+    window.removeEventListener('pagehide', this.lock);
+    this.lock();
+  },
   methods: {
+    exitAdmin() {
+      this.lock();
+      this.loadLogs();
+    },
+    toggleLogin() {
+      this.showLogin = !this.showLogin;
+      this.draftToken = '';
+      this.authError = '';
+      if (!this.showLogin && this.loading) this.lock();
+    },
+    unlock() {
+      if (this.loading || !this.draftToken) return;
+      this.pagination.current = 1;
+      this.loadLogs(this.draftToken);
+    },
+    lock() {
+      this.requestId += 1;
+      this.token = '';
+      this.draftToken = '';
+      this.authError = '';
+      this.showLogin = false;
+      this.loading = false;
+      this.unlocked = false;
+      this.errorMessage = '';
+      this.records = [];
+      this.summary = createInitialSummary();
+      this.form = createInitialForm();
+      this.resetPagination();
+    },
     buildQueryParams() {
       const params = {
         service: this.form.service,
@@ -203,12 +272,23 @@ export default {
     resetPagination() {
       this.pagination = createInitialPagination();
     },
-    async loadLogs() {
+    async loadLogs(token = this.token) {
+      if (this.loading) return;
+      this.authError = '';
+      this.requestId += 1;
+      const id = this.requestId;
       this.loading = true;
       this.errorMessage = '';
 
       try {
-        const payload = await fetchLogs(this.buildQueryParams());
+        const payload = await fetchLogs(this.buildQueryParams(), token);
+        if (id !== this.requestId) return;
+        this.unlocked = payload.data.ipVisible === true;
+        this.token = this.unlocked ? token : '';
+        if (this.unlocked) {
+          this.draftToken = '';
+          this.showLogin = false;
+        }
         const result = normalizeLogResponse(payload);
 
         this.records = result.records;
@@ -227,14 +307,18 @@ export default {
           message.info('查询完成，但当前条件下没有日志结果。');
         }
       } catch (error) {
-        this.records = [];
-        this.summary = createInitialSummary();
-        this.errorMessage = (error && error.response && error.response.data && error.response.data.message)
-          || error.message
-          || '日志查询失败，请检查 Linux 日志服务状态或跨域配置。';
-        message.error(this.errorMessage);
+        if (id !== this.requestId) return;
+        if (token) {
+          this.lock();
+          this.showLogin = true;
+          this.authError = error.message || '验证失败，仍可使用访客查询。';
+        } else {
+          this.records = [];
+          this.summary = createInitialSummary();
+          this.errorMessage = error.message || '日志查询失败，请检查网络。';
+        }
       } finally {
-        this.loading = false;
+        if (id === this.requestId) this.loading = false;
       }
     },
     submitQuery() {
@@ -353,6 +437,36 @@ export default {
 .query-card,
 .result-card {
   padding: 24px;
+}
+
+.access-bar,
+.access-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.access-bar {
+  padding-bottom: 16px;
+  border-bottom: 1px solid #e2e8f0;
+
+  p {
+    color: #475569;
+    margin: 6px 0 0;
+    font-size: 13px;
+  }
+}
+
+.access-entry {
+  align-items: flex-end;
+
+  .field {
+    flex: 1 1 300px;
+    min-width: 0;
+  }
 }
 
 .query-grid {

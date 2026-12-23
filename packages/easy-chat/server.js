@@ -1,6 +1,7 @@
 const app = require('express')();
 const http = require('http').createServer(app);
 const socketIo = require('socket.io');
+const { accessSource } = require('./accessSource');
 const logger = require('./logger');
 const { createCorsOriginOption } = require('./cors');
 const {
@@ -68,6 +69,13 @@ const io = socketIo(http, {
 });
 
 io.on('connection', socket => {
+  // One access record per accepted connection. No handshake query or session ID.
+  const source = accessSource(socket.handshake.address, socket.handshake.headers);
+  writeLog('INFO', 'connect', 'socket.io client connected', {
+    ...source,
+    transport: socket.conn.transport.name,
+  });
+
   // Keep chat payloads in chat history only, never in operational logs.
   socket.on('linkStart', msg => {
     io.emit('linkSuccess', msg);
@@ -79,13 +87,11 @@ io.on('connection', socket => {
 
   socket.on('disconnect', reason => {
     if (reason === 'transport close' || reason === 'client namespace disconnect') return;
-    writeLog('WARN', 'disconnect', 'socket disconnected', { reason });
+    writeLog('WARN', 'disconnect', 'socket disconnected', { ...source, reason });
   });
 
   socket.on('error', error => {
-    writeLog('ERROR', 'socketError', error && error.message ? error.message : String(error), {
-      socketId: socket.id,
-    });
+    writeLog('ERROR', 'socketError', error && error.message ? error.message : String(error), source);
   });
 });
 

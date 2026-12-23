@@ -12,6 +12,7 @@ COPY deploy/easy-chat/package.json deploy/easy-chat/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && npm cache clean --force
 
+COPY --chown=node:node packages/easy-chat/accessSource.js ./accessSource.js
 COPY --chown=node:node packages/easy-chat/server.js ./server.js
 COPY --chown=node:node packages/easy-chat/config/server.js ./config/server.js
 COPY --chown=node:node packages/easy-chat/config/env.js ./config/env.js
