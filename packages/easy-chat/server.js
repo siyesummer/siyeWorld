@@ -52,14 +52,6 @@ function writeLog(level, event, message, extra) {
   }
 }
 
-function resolveClientIp(socket) {
-  const forwardedFor = socket.handshake.headers['x-forwarded-for'];
-  if (forwardedFor) {
-    return forwardedFor.split(',')[0].trim();
-  }
-  return socket.handshake.address || '';
-}
-
 app.get('/health', (req, res) => {
   res.json({
     code: 0,
@@ -76,33 +68,18 @@ const io = socketIo(http, {
 });
 
 io.on('connection', socket => {
-  writeLog('INFO', 'connect', 'socket.io client connected', {
-    socketId: socket.id,
-    clientIp: resolveClientIp(socket),
-    transport: socket.conn.transport.name,
-  });
-
+  // Keep chat payloads in chat history only, never in operational logs.
   socket.on('linkStart', msg => {
-    writeLog('INFO', 'linkStart', 'received linkStart event', {
-      socketId: socket.id,
-      payload: msg,
-    });
     io.emit('linkSuccess', msg);
   });
 
   socket.on('clientMsg', msg => {
-    writeLog('INFO', 'clientMsg', 'received client message', {
-      socketId: socket.id,
-      payload: msg,
-    });
     io.emit('backClientMsg', msg);
   });
 
   socket.on('disconnect', reason => {
-    writeLog('WARN', 'disconnect', 'socket disconnected', {
-      socketId: socket.id,
-      reason,
-    });
+    if (reason === 'transport close' || reason === 'client namespace disconnect') return;
+    writeLog('WARN', 'disconnect', 'socket disconnected', { reason });
   });
 
   socket.on('error', error => {
